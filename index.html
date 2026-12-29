@@ -130,7 +130,7 @@
       <label class="check">
         <input type="checkbox" id="tidy" checked>
         <span><b>Tidy up before sending</b> (recommended)<br>
-        <span class="muted">Turns any sound file (mp3, m4a, voice memo, wav) into Lover boy's format: 22&nbsp;kHz mono WAV, even loudness, low rumble removed, silence at both ends trimmed. Turn it off to send 16-bit WAV files exactly as they are.</span></span>
+        <span class="muted">Turns any sound file (mp3, m4a, voice memo, wav) into Lover boy's format: 22&nbsp;kHz mono WAV, as loud and clear as the small speaker allows, pauses quieted, silence at both ends trimmed. Turn it off to send 16-bit WAV files exactly as they are.</span></span>
       </label>
       <div class="muted">Short clips work best: under 10 seconds. Keep the cable in until every file says Done.</div>
       <div class="uploads" id="uploads"></div>
@@ -562,7 +562,7 @@ function encodeWav(samples, rate) {
   return bytes;
 }
 
-// Any audio file -> 22.05 kHz mono 16-bit WAV: 300 Hz high-pass, silence trimmed, even loudness.
+// Any audio file -> 22.05 kHz mono 16-bit WAV, made loud and clear for a small speaker inside a plush.
 async function tidyUp(file) {
   const raw = await file.arrayBuffer();
   let decoded;
@@ -575,51 +575,98 @@ async function tidyUp(file) {
   const ctx = new OfflineAudioContext(1, decoded.length, TIDY_RATE);  // mono: stereo is mixed down
   const src = ctx.createBufferSource();
   src.buffer = decoded;
-  const hp = ctx.createBiquadFilter();
-  hp.type = 'highpass';
-  hp.frequency.value = 300;  // the small speaker cannot play lower; it would only waste power
-  hp.Q.value = Math.SQRT1_2;
-  src.connect(hp).connect(ctx.destination);
+  src.connect(ctx.destination);
   src.start();
-  const x0 = (await ctx.startRendering()).getChannelData(0);
-
-  const quiet = Math.pow(10, -45 / 20);
-  let a = 0;
-  let b = x0.length - 1;
-  while (a < x0.length && Math.abs(x0[a]) < quiet) a++;
-  while (b > a && Math.abs(x0[b]) < quiet) b--;
-  if (a >= b) throw new Error('the file is silent');
-  const pad = Math.round(0.05 * TIDY_RATE);
-  const x = x0.slice(Math.max(0, a - pad), Math.min(x0.length, b + pad + 1));
-
-  evenLoudness(x);
-  return encodeWav(x, TIDY_RATE);
+  return encodeWav(makeLoud((await ctx.startRendering()).getChannelData(0), TIDY_RATE), TIDY_RATE);
 }
 
-// Loudness: RMS of the sounding parts to -14 dBFS, peaks never above -1 dBFS, 5 ms fades. The speaker is small
-// and sits under fabric, so short peaks may be turned down by up to 9 dB to make the voice itself louder.
-function evenLoudness(x) {
-  let peak = 0;
-  for (let i = 0; i < x.length; i++) peak = Math.max(peak, Math.abs(x[i]));
-  const gate = peak * 0.01;  // 40 dB below the peak: a quiet recording ends up as loud as a loud one
+// ---- loudness chain: filter, quiet the pauses, trim, even out the syllables, limit
+const dB = (v) => Math.pow(10, v / 20);
+
+function biquad(x, b0, b1, b2, a0, a1, a2) {
+  let x1 = 0, x2 = 0, y1 = 0, y2 = 0;
+  const y = new Float32Array(x.length);
+  for (let i = 0; i < x.length; i++) {
+    const v = (b0 * x[i] + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2) / a0;
+    x2 = x1; x1 = x[i]; y2 = y1; y1 = v;
+    y[i] = v;
+  }
+  return y;
+}
+
+function highPass(x, rate, f) {
+  const w = 2 * Math.PI * f / rate, c = Math.cos(w), al = Math.sin(w) * Math.SQRT1_2;
+  return biquad(x, (1 + c) / 2, -(1 + c), (1 + c) / 2, 1 + al, -2 * c, 1 - al);
+}
+
+function peakEq(x, rate, f, gain, q) {
+  const A = Math.pow(10, gain / 40), w = 2 * Math.PI * f / rate, c = Math.cos(w), al = Math.sin(w) / (2 * q);
+  return biquad(x, 1 + al * A, -2 * c, 1 - al * A, 1 + al / A, -2 * c, 1 - al / A);
+}
+
+function peakOf(x) {
+  let p = 0;
+  for (let i = 0; i < x.length; i++) p = Math.max(p, Math.abs(x[i]));
+  return p;
+}
+
+// Turns pauses (34 dB or more below the loud parts) down by up to 34 dB, so their hiss is not made loud too.
+function quietPauses(x, rate) {
+  const n = Math.round(0.01 * rate);
+  const level = new Float32Array(x.length);
+  let sum = 0;
+  for (let i = 0; i < x.length; i++) {
+    sum += x[i] * x[i] - (i >= n ? x[i - n] * x[i - n] : 0);
+    level[i] = Math.sqrt(Math.max(0, sum) / n);
+  }
+  const ref = Float32Array.from(level).sort()[Math.floor(0.95 * (x.length - 1))] || 1e-9;
+  const open = Math.exp(-1 / (0.004 * rate)), close = Math.exp(-1 / (0.12 * rate));
+  let g = 0;
+  for (let i = 0; i < x.length; i++) {
+    const l = i + n < x.length ? level[i + n] : 0;  // looks 10 ms ahead, so the start of a word is not cut
+    const want = Math.min(1, Math.max(0, (20 * Math.log10(l / ref + 1e-9) + 34) / 10));
+    const k = want > g ? open : close;
+    g = k * g + (1 - k) * want;
+    x[i] *= dB(-34 * (1 - g));
+  }
+}
+
+// Compressor: above 32 dB below the peak, 5 dB more input gives 1 dB more output. Quiet syllables come up.
+function evenOut(x, rate) {
+  const peak = peakOf(x);
+  const attack = Math.exp(-1 / (0.004 * rate)), release = Math.exp(-1 / (0.09 * rate));
+  const ahead = Math.round(0.004 * rate);
+  let p = 0;
+  for (let i = 0; i < x.length + ahead; i++) {
+    const v = i < x.length ? Math.abs(x[i]) / peak : 0;
+    const k = v > p ? attack : release;
+    p = k * p + (1 - k) * v;
+    if (i >= ahead) x[i - ahead] *= dB(-Math.max(0, 20 * Math.log10(p + 1e-9) + 32) * 0.8);
+  }
+}
+
+// Gain to -8 dBFS RMS where possible, peaks never above -1 dBFS, 5 ms fades.
+function limitPeaks(x, rate) {
+  const peak = peakOf(x);
+  const gate = peak * 0.01;
   let sum = 0;
   let count = 0;
   for (let i = 0; i < x.length; i++) {
     if (Math.abs(x[i]) > gate) { sum += x[i] * x[i]; count++; }
   }
   const rms = count ? Math.sqrt(sum / count) : peak;
-  const ceiling = Math.pow(10, -1 / 20);
-  const gain = Math.min(Math.pow(10, -14 / 20) / rms, Math.pow(10, 9 / 20) * ceiling / peak);
+  const ceiling = dB(-1);
+  const gain = Math.min(dB(-8) / rms, dB(22) * ceiling / peak);
 
-  // Limiter: the gain each sample may have, then ramps into (5 ms) and out of (80 ms) every peak.
+  // The gain each sample may have, then ramps into (5 ms) and out of (80 ms) every peak.
   const env = new Float32Array(x.length);
   for (let i = 0; i < x.length; i++) env[i] = Math.min(gain, ceiling / Math.max(Math.abs(x[i]), 1e-9));
-  const up = gain / (0.08 * TIDY_RATE);
-  const down = gain / (0.005 * TIDY_RATE);
+  const up = gain / (0.08 * rate);
+  const down = gain / (0.005 * rate);
   for (let i = x.length - 2; i >= 0; i--) env[i] = Math.min(env[i], env[i + 1] + down);
   for (let i = 1; i < x.length; i++) env[i] = Math.min(env[i], env[i - 1] + up);
 
-  const fade = Math.round(0.005 * TIDY_RATE);
+  const fade = Math.round(0.005 * rate);
   for (let i = 0; i < x.length; i++) {
     let g = env[i];
     if (i < fade) g *= i / fade;
@@ -627,6 +674,23 @@ function evenLoudness(x) {
     if (tail < fade) g *= tail / fade;
     x[i] *= g;
   }
+}
+
+function makeLoud(input, rate) {
+  // The small speaker plays little below 700 Hz: low sounds only use up room. 2.5 kHz makes words clear.
+  let x = peakEq(highPass(highPass(input, rate, 400), rate, 400), rate, 2500, 7, 0.7);
+  const quiet = Math.max(dB(-60), peakOf(x) * dB(-40));
+  let a = 0;
+  let b = x.length - 1;
+  while (a < x.length && Math.abs(x[a]) < quiet) a++;
+  while (b > a && Math.abs(x[b]) < quiet) b--;
+  if (a >= b) throw new Error('the file is silent');
+  quietPauses(x, rate);
+  const pad = Math.round(0.05 * rate);
+  x = x.slice(Math.max(0, a - pad), Math.min(x.length, b + pad + 1));
+  evenOut(x, rate);
+  limitPeaks(x, rate);
+  return x;
 }
 
 function uploadRow(fileName) {
