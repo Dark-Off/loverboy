@@ -759,8 +759,6 @@ for (const [id, cmd] of [['vol', CMD.VOLUME], ['led', CMD.LED]]) {
   $(id).oninput = () => { $(id + '-val').textContent = $(id).value; };
   $(id).onchange = () => link && guarded(async () => {
     await link.request(cmd, new Uint8Array([Number($(id).value)]));
-    // Let the new volume be heard.
-    if (cmd === CMD.VOLUME && clips.some((c) => c.ok)) await link.request(CMD.PLAY);
   });
 }
 $('btn-done').onclick = async () => {
