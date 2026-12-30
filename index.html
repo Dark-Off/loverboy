@@ -107,6 +107,7 @@
         <div class="grow">
           <div class="big" id="batt-line">Battery …</div>
           <div class="muted" id="card-line">Card …</div>
+          <div class="muted" id="temp-line" hidden></div>
         </div>
         <button class="secondary small" id="btn-refresh" aria-label="Refresh">Refresh</button>
       </div>
@@ -147,6 +148,8 @@
       <input type="range" id="vol" min="0" max="100" step="5" aria-label="Volume">
       <div class="row" style="margin-top:10px"><span class="grow">Paw light</span><b id="led-val">–</b></div>
       <input type="range" id="led" min="0" max="100" step="5" aria-label="Paw light brightness">
+      <div class="row" style="margin-top:10px"><span class="grow">Heat alarm <span class="muted">(sounds at 60 °C, very loud)</span></span>
+        <button class="secondary small" id="btn-siren">Test</button></div>
       <div class="muted">Both are saved on Lover boy.</div>
     </div>
 
@@ -179,7 +182,7 @@
 const VID = 0x303A, PID = 0x4C42;
 const SYNC_REQUEST = 0x53;
 const CMD = { INFO: 1, LIST: 2, PUT_BEGIN: 3, PUT_DATA: 4, PUT_END: 5, PUT_ABORT: 6, DELETE: 7,
-              PLAY: 8, STOP: 9, VOLUME: 10, LED: 11, BATTERY: 12, RENAME: 13 };
+              PLAY: 8, STOP: 9, VOLUME: 10, LED: 11, BATTERY: 12, RENAME: 13, SIREN: 14 };
 const STATUS_TEXT = ['ok', 'unknown command', 'bad request', 'no microSD card', 'not found', 'card error',
                      'check failed', 'card full', 'busy', 'too big', 'not a usable WAV file'];
 const TIDY_RATE = 22050;
@@ -438,6 +441,13 @@ function renderStatus(b) {
   }
   $('batt-line').textContent = text;
   $('batt-line').className = 'big ' + cls;
+  // The chip's own sensor: firmware 1.3.0 and later.
+  const hot = b.temp >= 60;
+  $('temp-line').hidden = typeof b.temp !== 'number';
+  $('temp-line').textContent = hot
+    ? 'Too hot inside: ' + Math.round(b.temp) + ' °C. Unplug, switch off, and let it cool down in the open.'
+    : 'Temperature inside: ' + Math.round(b.temp) + ' °C';
+  $('temp-line').className = hot ? 'bad' : 'muted';
   $('card-line').textContent = info.card
     ? 'Card: ' + fmtBytes(info.used) + ' used of ' + fmtBytes(info.total)
     : 'No microSD card found. Check that the card is pushed all the way into the sniffer.';
@@ -941,6 +951,14 @@ $('file-input').onchange = (e) => {
 };
 $('tidy').checked = localStorage.getItem('lb-tidy') !== 'off';
 $('tidy').onchange = () => localStorage.setItem('lb-tidy', $('tidy').checked ? 'on' : 'off');
+$('btn-siren').onclick = () => guarded(async () => {
+  try {
+    await link.request(CMD.SIREN);
+  } catch (e) {
+    if (!(e instanceof DeviceError && e.status === 1)) throw e;
+    say('main-msg', 'The heat alarm needs firmware 1.3.0 or newer on Lover boy.', 'warn');
+  }
+});
 $('denoise').checked = localStorage.getItem('lb-denoise') !== 'off';
 $('denoise').onchange = () => localStorage.setItem('lb-denoise', $('denoise').checked ? 'on' : 'off');
 for (const [id, cmd] of [['vol', CMD.VOLUME], ['led', CMD.LED]]) {
