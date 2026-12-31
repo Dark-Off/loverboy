@@ -21,7 +21,7 @@
   * { box-sizing: border-box; }
   html, body { margin: 0; background: var(--bg); color: var(--ink); }
   body { font: 16px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; padding: 0 0 40px; }
-  header { padding: 18px 16px 6px; display: flex; align-items: center; gap: 10px; }
+  header { max-width: 560px; margin: 0 auto; padding: 18px 16px 6px; display: flex; align-items: center; gap: 10px; }
   header h1 { font-size: 22px; margin: 0; flex: 1; }
   .heart { color: var(--accent); }
   .chip { font-size: 13px; padding: 3px 10px; border-radius: 999px; background: var(--soft); color: var(--muted); white-space: nowrap; }
@@ -59,6 +59,7 @@
   ul.clips { list-style: none; margin: 0; padding: 0; }
   ul.clips li { display: flex; align-items: center; gap: 8px; padding: 10px 0; border-top: 1px solid var(--line); }
   ul.clips li:first-child { border-top: 0; }
+  ul.clips li > :first-child { flex: 1; min-width: 0; }
   .clipname { font-weight: 600; overflow-wrap: anywhere; }
   .empty { color: var(--muted); padding: 8px 0; }
   input[type=range] { width: 100%; accent-color: var(--accent); height: 32px; }
